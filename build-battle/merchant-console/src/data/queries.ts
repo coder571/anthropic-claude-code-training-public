@@ -77,8 +77,8 @@ export function sortPayments(
   const factor = direction === "asc" ? 1 : -1
   return [...payments].sort((a, b) => {
     if (sort === "amount") {
-      // Sort by the formatted amount so the order matches what the table shows.
-      return String(a.amount).localeCompare(String(b.amount)) * factor
+      // Amounts are integer minor units, so compare numbers. A text compare puts 9000 after 10000.
+      return (a.amount - b.amount) * factor
     }
     return a.createdAt.localeCompare(b.createdAt) * factor
   })
@@ -95,6 +95,18 @@ export function paginate<T>(rows: T[], page = 1, pageSize = PAGE_SIZE) {
     page: current,
     pageCount,
     pageSize,
+  }
+}
+
+/** The same filters with every filter cleared, for "all payments". Keeps sort and direction. */
+export function allPaymentsFilters(filters: PaymentFilters): PaymentFilters {
+  return {
+    ...filters,
+    status: "all",
+    merchantId: undefined,
+    search: undefined,
+    from: undefined,
+    to: undefined,
   }
 }
 

@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest"
 import { Payment } from "@/data/types"
-import { EXPORT_COLUMNS, exportFilename, toCsv } from "./csv"
+import {
+  DEFAULT_EXPORT_COLUMNS,
+  EXPORT_COLUMNS,
+  ExportOptionError,
+  exportFilename,
+  exportScopeLabel,
+  parseExportColumns,
+  parseExportScope,
+  toCsv,
+} from "./csv"
 
 /**
  * The export is the file ops hands to a merchant, so a broken cell is a
@@ -24,7 +33,7 @@ const payment: Payment = {
 
 describe("toCsv", () => {
   it("writes a header row followed by one row per payment", () => {
-    const lines = toCsv([payment]).split("\n")
+    const lines = toCsv([payment], EXPORT_COLUMNS).split("\n")
     expect(lines).toHaveLength(2)
     expect(lines[0]).toBe(EXPORT_COLUMNS.join(","))
   })
@@ -74,6 +83,64 @@ describe("toCsv", () => {
   it("emits a header even with no rows", () => {
     expect(toCsv([], ["id"])).toBe("id")
   })
+
+  it("refuses an empty column list rather than writing an empty file", () => {
+    expect(() => toCsv([payment], [])).toThrow(ExportOptionError)
+  })
+
+  it("leaves card last four out by default", () => {
+    const header = toCsv([payment]).split("\n")[0]
+    expect(header.split(",")).not.toContain("last4")
+    expect(DEFAULT_EXPORT_COLUMNS).not.toContain("last4")
+  })
+})
+
+describe("parseExportColumns", () => {
+  it("returns the default set, without last four, when the param is absent", () => {
+    expect(parseExportColumns(null)).toEqual([...DEFAULT_EXPORT_COLUMNS])
+    expect(parseExportColumns(null)).not.toContain("last4")
+  })
+
+  it("keeps a subset in the requested order", () => {
+    expect(parseExportColumns("amount,id,currency")).toEqual([
+      "amount",
+      "id",
+      "currency",
+    ])
+  })
+
+  it("can include last four when asked for it explicitly", () => {
+    expect(parseExportColumns("id,last4")).toEqual(["id", "last4"])
+  })
+
+  it("drops repeats after the first occurrence", () => {
+    expect(parseExportColumns("id,amount,id")).toEqual(["id", "amount"])
+  })
+
+  it("rejects an empty selection", () => {
+    expect(() => parseExportColumns("")).toThrow(ExportOptionError)
+    expect(() => parseExportColumns(" , ")).toThrow(ExportOptionError)
+  })
+
+  it("rejects a column name outside the allowlist", () => {
+    expect(() => parseExportColumns("id,card_number")).toThrow(ExportOptionError)
+    expect(() => parseExportColumns("id,1;DROP TABLE")).toThrow(ExportOptionError)
+  })
+})
+
+describe("parseExportScope", () => {
+  it("defaults to the current filter", () => {
+    expect(parseExportScope(null)).toBe("filter")
+    expect(parseExportScope("filter")).toBe("filter")
+  })
+
+  it("accepts all payments", () => {
+    expect(parseExportScope("all")).toBe("all")
+  })
+
+  it("rejects any other value", () => {
+    expect(() => parseExportScope("everything")).toThrow(ExportOptionError)
+  })
 })
 
 describe("exportFilename", () => {
@@ -81,5 +148,32 @@ describe("exportFilename", () => {
     expect(exportFilename(new Date("2026-03-14T23:00:00.000Z"))).toBe(
       "payments-2026-03-14.csv",
     )
+  })
+
+  it("puts the scope label between the prefix and the date", () => {
+    expect(
+      exportFilename(new Date("2026-08-13T09:00:00.000Z"), "disputed"),
+    ).toBe("payments-disputed-2026-08-13.csv")
+  })
+})
+
+describe("exportScopeLabel", () => {
+  const none = { status: "all" as const, page: 1, sort: "createdAt" as const, direction: "desc" as const }
+
+  it("names all-payments exports", () => {
+    expect(exportScopeLabel("all", { ...none, status: "disputed", merchantId: "mch_01" })).toBe("all")
+  })
+
+  it("uses the status when the filter has one", () => {
+    expect(exportScopeLabel("filter", { ...none, status: "disputed" })).toBe("disputed")
+  })
+
+  it("says filtered when another filter is set", () => {
+    expect(exportScopeLabel("filter", { ...none, merchantId: "mch_01" })).toBe("filtered")
+    expect(exportScopeLabel("filter", { ...none, search: "rush" })).toBe("filtered")
+  })
+
+  it("falls back to all with no filter", () => {
+    expect(exportScopeLabel("filter", none)).toBe("all")
   })
 })

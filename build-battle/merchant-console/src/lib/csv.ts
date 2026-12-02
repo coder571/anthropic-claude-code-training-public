@@ -1,13 +1,13 @@
 import { merchantById } from "@/data/merchants"
-import { Payment } from "@/data/types"
+import { Payment, PaymentFilters } from "@/data/types"
 import { formatMoney } from "./money"
 
 /**
  * CSV export for the payments table.
  *
- * The column set is fixed. Ops has asked for control over it — that is
- * NWP-101 — but today everyone gets every column, including the card
- * last four, whether or not the file is going to a merchant.
+ * Ops chooses the columns and the scope (NWP-101). The column allowlist lives
+ * here, and every column name from the client is checked against it before a
+ * cell is written. Card last four is opt-in and off by default.
  */
 
 export const EXPORT_COLUMNS = [
@@ -24,6 +24,48 @@ export const EXPORT_COLUMNS = [
 ] as const
 
 export type ExportColumn = (typeof EXPORT_COLUMNS)[number]
+
+export const DEFAULT_EXPORT_COLUMNS: readonly ExportColumn[] = EXPORT_COLUMNS.filter(
+  (column) => column !== "last4",
+)
+
+export const EXPORT_SCOPES = ["filter", "all"] as const
+export type ExportScope = (typeof EXPORT_SCOPES)[number]
+
+export class ExportOptionError extends Error {}
+
+/**
+ * Parses the `columns` query param. Missing means the default set. An empty
+ * value or an unknown name is rejected. Requested order is kept, and repeats
+ * after the first are dropped.
+ */
+export function parseExportColumns(raw: string | null): ExportColumn[] {
+  if (raw === null) return [...DEFAULT_EXPORT_COLUMNS]
+  if (raw.trim() === "") {
+    throw new ExportOptionError("Choose at least one column to export")
+  }
+
+  const requested = raw.split(",").map((name) => name.trim())
+  const picked: ExportColumn[] = []
+  for (const name of requested) {
+    if (!(EXPORT_COLUMNS as readonly string[]).includes(name)) {
+      throw new ExportOptionError(`Unknown export column: ${name || "(empty)"}`)
+    }
+    const column = name as ExportColumn
+    if (!picked.includes(column)) picked.push(column)
+  }
+
+  if (picked.length === 0) {
+    throw new ExportOptionError("Choose at least one column to export")
+  }
+  return picked
+}
+
+export function parseExportScope(raw: string | null): ExportScope {
+  if (raw === null || raw === "filter") return "filter"
+  if (raw === "all") return "all"
+  throw new ExportOptionError(`Unknown export scope: ${raw}`)
+}
 
 function escapeCell(value: string): string {
   if (/[",\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`
@@ -57,8 +99,11 @@ function cell(payment: Payment, column: ExportColumn): string {
 
 export function toCsv(
   payments: Payment[],
-  columns: readonly ExportColumn[] = EXPORT_COLUMNS,
+  columns: readonly ExportColumn[] = DEFAULT_EXPORT_COLUMNS,
 ): string {
+  if (columns.length === 0) {
+    throw new ExportOptionError("toCsv needs at least one column")
+  }
   const header = columns.join(",")
   const rows = payments.map((payment) =>
     columns.map((column) => escapeCell(cell(payment, column))).join(","),
@@ -66,6 +111,18 @@ export function toCsv(
   return [header, ...rows].join("\n")
 }
 
-export function exportFilename(date = new Date()): string {
-  return `payments-${date.toISOString().slice(0, 10)}.csv`
+/** The name part of the file: `all`, a status such as `disputed`, or `filtered`. */
+export function exportScopeLabel(scope: ExportScope, filters: PaymentFilters): string {
+  if (scope === "all") return "all"
+  if (filters.status && filters.status !== "all") return filters.status
+  if (filters.merchantId || filters.search || filters.from || filters.to) {
+    return "filtered"
+  }
+  return "all"
+}
+
+/** `payments-<label>-YYYY-MM-DD.csv`, with the UTC date. The label is optional. */
+export function exportFilename(date = new Date(), label?: string): string {
+  const day = date.toISOString().slice(0, 10)
+  return label ? `payments-${label}-${day}.csv` : `payments-${day}.csv`
 }
